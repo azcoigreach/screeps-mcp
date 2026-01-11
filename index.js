@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import dotenv from 'dotenv';
+dotenv.config({ path: '/home/azcoigreach/repos/screeps-mcp/.env' });
 
 /**
  * Screeps MCP Server
@@ -27,7 +29,9 @@ import {
   getConsoleBuffer, 
   clearConsoleBuffer, 
   getConnectionStatus,
-  ensureConnection
+  ensureConnection,
+  isShardConnected,
+  getConnectedShards
 } from "./websocket-manager.js";
 
 // Configuration from environment variables
@@ -36,6 +40,8 @@ const SCREEPS_EMAIL = process.env.SCREEPS_EMAIL || "";
 const SCREEPS_PASSWORD = process.env.SCREEPS_PASSWORD || "";
 const SCREEPS_SERVER = process.env.SCREEPS_SERVER || "https://screeps.com";
 const SCREEPS_BRANCH = process.env.SCREEPS_BRANCH || "default";
+const SCREEPS_SHARD = process.env.SCREEPS_SHARD || "shard0";
+const SCREEPS_SHARDS = process.env.SCREEPS_SHARDS || "shard0,shard1,shard2,shard3"; // All shards
 
 // WebSocket connection state
 let wsInitialized = false;
@@ -69,19 +75,43 @@ function createAuthenticatedClient() {
 
 /**
  * Upload code to Screeps
+ * Supports both single file and directory uploads
  */
 async function uploadCode(mainJsPath, branch = SCREEPS_BRANCH) {
   const client = createAuthenticatedClient();
   
-  // Read the main.js file
-  const mainJsContent = await fs.readFile(mainJsPath, 'utf-8');
+  const modules = {};
+  
+  // Check if mainJsPath is a directory or a file
+  const stats = await fs.stat(mainJsPath);
+  
+  if (stats.isDirectory()) {
+    // Upload all .js files from directory
+    const files = await fs.readdir(mainJsPath);
+    const jsFiles = files.filter(f => f.endsWith('.js'));
+    
+    for (const file of jsFiles) {
+      const filePath = path.join(mainJsPath, file);
+      // Check if it's actually a file (not a subdirectory)
+      const fileStats = await fs.stat(filePath);
+      if (fileStats.isFile()) {
+        const moduleName = file.replace('.js', '');
+        const content = await fs.readFile(filePath, 'utf-8');
+        modules[moduleName] = content;
+      }
+    }
+    
+    console.error(`Uploading ${Object.keys(modules).length} modules from directory`);
+  } else {
+    // Single file upload (backwards compatible)
+    const mainJsContent = await fs.readFile(mainJsPath, 'utf-8');
+    modules.main = mainJsContent;
+  }
   
   // Prepare the payload
   const payload = {
     branch: branch,
-    modules: {
-      main: mainJsContent
-    }
+    modules: modules
   };
 
   // Upload
@@ -91,31 +121,48 @@ async function uploadCode(mainJsPath, branch = SCREEPS_BRANCH) {
     success: response.status === 200,
     statusCode: response.status,
     message: response.data.ok ? 'Code uploaded successfully' : 'Upload failed',
-    data: response.data
+    data: response.data,
+    moduleCount: Object.keys(modules).length
   };
 }
 
 /**
  * Get console logs
- * Now with WebSocket support for real-time logs!
+ * Now with WebSocket support for real-time logs from all shards!
  */
-async function getConsole() {
+async function getConsole(shard = null) {
   // Try WebSocket first (real-time logs)
   if (wsInitialized) {
     try {
-      const buffer = getConsoleBuffer();
+      const buffer = getConsoleBuffer(shard);
       const status = getConnectionStatus();
       
-      return {
-        logs: buffer.logs,
-        results: buffer.results,
-        count: buffer.count,
-        error: null,
-        available: true,
-        source: 'websocket',
-        connectionStatus: status.status,
-        note: 'Real-time console logs via WebSocket'
-      };
+      if (shard) {
+        // Single shard
+        return {
+          logs: buffer.logs,
+          results: buffer.results,
+          count: buffer.count,
+          error: null,
+          available: true,
+          source: 'websocket',
+          shard: shard,
+          connectionStatus: buffer.status,
+          note: `Real-time console logs via WebSocket (${shard})`
+        };
+      } else {
+        // All shards
+        return {
+          shards: buffer.shards,
+          totalCount: buffer.totalCount,
+          error: null,
+          available: true,
+          source: 'websocket',
+          connectionStatus: status.status,
+          connectedShards: getConnectedShards(),
+          note: 'Real-time console logs via WebSocket (all shards)'
+        };
+      }
     } catch (error) {
       console.error('WebSocket error:', error);
     }
@@ -153,18 +200,20 @@ async function getConsole() {
  * Execute console command
  * Commands are executed in the game and results can be retrieved via console logs
  */
-async function executeConsoleCommand(command) {
+async function executeConsoleCommand(command, shard = SCREEPS_SHARD) {
   const client = createAuthenticatedClient();
   
   try {
     const response = await client.post('/api/user/console', {
-      expression: command
+      expression: command,
+      shard: shard
     });
     
     return {
       success: response.status === 200,
       result: response.data,
       command: command,
+      shard: shard,
       note: 'Command sent successfully. Results will appear in next game tick. Use get_console to retrieve results.'
     };
   } catch (error) {
@@ -182,9 +231,10 @@ async function executeConsoleCommand(command) {
 /**
  * Get memory
  */
-async function getMemory(path = '') {
+async function getMemory(path = '', shard = SCREEPS_SHARD) {
   const client = createAuthenticatedClient();
-  const url = path ? `/api/user/memory?path=${encodeURIComponent(path)}` : '/api/user/memory';
+  const pathParam = path ? `path=${encodeURIComponent(path)}&` : '';
+  const url = `/api/user/memory?${pathParam}shard=${shard}`;
   const response = await client.get(url);
   
   return {
@@ -196,11 +246,12 @@ async function getMemory(path = '') {
 /**
  * Set memory
  */
-async function setMemory(path, value) {
+async function setMemory(path, value, shard = SCREEPS_SHARD) {
   const client = createAuthenticatedClient();
   const response = await client.post('/api/user/memory', {
     path: path,
-    value: JSON.stringify(value)
+    value: JSON.stringify(value),
+    shard: shard
   });
   
   return {
@@ -212,7 +263,7 @@ async function setMemory(path, value) {
 /**
  * Get room terrain
  */
-async function getRoomTerrain(roomName, encoded = false, shard = 'shard0') {
+async function getRoomTerrain(roomName, encoded = false, shard = SCREEPS_SHARD) {
   const client = createAuthenticatedClient();
   const url = `/api/game/room-terrain?room=${roomName}&shard=${shard}${encoded ? '&encoded=1' : ''}`;
   const response = await client.get(url);
@@ -223,7 +274,7 @@ async function getRoomTerrain(roomName, encoded = false, shard = 'shard0') {
 /**
  * Get room status
  */
-async function getRoomStatus(roomName, shard = 'shard0') {
+async function getRoomStatus(roomName, shard = SCREEPS_SHARD) {
   const client = createAuthenticatedClient();
   const response = await client.get(`/api/game/room-status?room=${roomName}&shard=${shard}`);
   
@@ -262,7 +313,7 @@ async function getUserInfo() {
  * Get game time
  * Requires shard parameter
  */
-async function getGameTime(shard = 'shard0') {
+async function getGameTime(shard = SCREEPS_SHARD) {
   const client = createAuthenticatedClient();
   
   try {
@@ -289,7 +340,7 @@ async function getGameTime(shard = 'shard0') {
 /**
  * Get room objects (via memory segment or console command)
  */
-async function getRoomObjects(roomName) {
+async function getRoomObjects(roomName, shard = SCREEPS_SHARD) {
   // Use console command to get room info
   const command = `JSON.stringify({
     structures: Object.keys(Game.rooms['${roomName}']?.find(FIND_STRUCTURES) || []).length,
@@ -303,14 +354,14 @@ async function getRoomObjects(roomName) {
     }
   })`;
   
-  const result = await executeConsoleCommand(command);
+  const result = await executeConsoleCommand(command, shard);
   return result;
 }
 
 /**
  * Analyze bot performance (CPU, bucket, etc)
  */
-async function analyzePerformance() {
+async function analyzePerformance(shard = SCREEPS_SHARD) {
   const command = `JSON.stringify({
     cpu: {
       bucket: Game.cpu.bucket,
@@ -328,15 +379,15 @@ async function analyzePerformance() {
     time: Game.time
   })`;
   
-  const result = await executeConsoleCommand(command);
+  const result = await executeConsoleCommand(command, shard);
   return result;
 }
 
 /**
- * Check for errors in console logs
+ * Check for errors in console logs (single shard or all shards)
  */
-async function checkForErrors() {
-  const consoleLogs = await getConsole();
+async function checkForErrors(shard = null) {
+  const consoleLogs = await getConsole(shard);
   
   if (!consoleLogs.available) {
     return {
@@ -348,41 +399,110 @@ async function checkForErrors() {
     };
   }
   
-  const errors = consoleLogs.logs.filter(log => {
-    const logText = typeof log === 'string' ? log : JSON.stringify(log);
-    return logText.toLowerCase().includes('error') || 
-           logText.toLowerCase().includes('exception') ||
-           logText.toLowerCase().includes('undefined');
-  });
-  
-  return {
-    hasErrors: errors.length > 0,
-    errorCount: errors.length,
-    errors: errors,
-    allLogs: consoleLogs.logs
-  };
+  if (shard) {
+    // Single shard
+    const errors = consoleLogs.logs.filter(log => {
+      const logText = typeof log === 'string' ? log : JSON.stringify(log);
+      return logText.toLowerCase().includes('error') || 
+             logText.toLowerCase().includes('exception') ||
+             logText.toLowerCase().includes('undefined');
+    });
+    
+    return {
+      hasErrors: errors.length > 0,
+      errorCount: errors.length,
+      errors: errors,
+      allLogs: consoleLogs.logs,
+      shard: shard
+    };
+  } else {
+    // All shards
+    const shardErrors = {};
+    let totalErrors = 0;
+    
+    for (const [shardName, shardData] of Object.entries(consoleLogs.shards || {})) {
+      const errors = shardData.logs.filter(log => {
+        const logText = typeof log === 'string' ? log : JSON.stringify(log);
+        return logText.toLowerCase().includes('error') || 
+               logText.toLowerCase().includes('exception') ||
+               logText.toLowerCase().includes('undefined');
+      });
+      
+      shardErrors[shardName] = {
+        hasErrors: errors.length > 0,
+        errorCount: errors.length,
+        errors: errors
+      };
+      totalErrors += errors.length;
+    }
+    
+    return {
+      hasErrors: totalErrors > 0,
+      totalErrors: totalErrors,
+      shards: shardErrors,
+      connectedShards: consoleLogs.connectedShards
+    };
+  }
 }
 
 /**
- * Troubleshoot bot - comprehensive health check
+ * Troubleshoot bot - comprehensive health check (single shard or all shards)
  */
-async function troubleshootBot() {
+async function troubleshootBot(shard = null) {
   try {
-    const [performance, errors, memory, userInfo] = await Promise.all([
-      analyzePerformance(),
-      checkForErrors(),
-      getMemory(),
-      getUserInfo()
-    ]);
+    if (shard) {
+      // Single shard troubleshooting
+      const [performance, errors, memory, userInfo] = await Promise.all([
+        analyzePerformance(shard),
+        checkForErrors(shard),
+        getMemory('', shard),
+        getUserInfo()
+      ]);
 
-    return {
-      timestamp: new Date().toISOString(),
-      user: userInfo,
-      performance: performance.result,
-      errors: errors,
-      memorySize: JSON.stringify(memory.data).length,
-      recommendations: generateRecommendations(performance, errors)
-    };
+      return {
+        timestamp: new Date().toISOString(),
+        shard: shard,
+        user: userInfo,
+        performance: performance.result,
+        errors: errors,
+        memorySize: JSON.stringify(memory.data).length,
+        recommendations: generateRecommendations(performance, errors)
+      };
+    } else {
+      // Multi-shard troubleshooting
+      const shards = ['shard0', 'shard1', 'shard2', 'shard3'];
+      const userInfo = await getUserInfo();
+      const errors = await checkForErrors();
+      
+      const shardResults = {};
+      for (const shardName of shards) {
+        try {
+          const [performance, memory] = await Promise.all([
+            analyzePerformance(shardName),
+            getMemory('', shardName)
+          ]);
+          
+          shardResults[shardName] = {
+            performance: performance.result,
+            memorySize: JSON.stringify(memory.data).length,
+            recommendations: generateRecommendations(performance, errors.shards?.[shardName] || { hasErrors: false })
+          };
+        } catch (error) {
+          shardResults[shardName] = {
+            error: error.message,
+            available: false
+          };
+        }
+      }
+      
+      return {
+        timestamp: new Date().toISOString(),
+        user: userInfo,
+        shards: shardResults,
+        errors: errors,
+        connectedShards: getConnectedShards()
+      };
+    }
   } catch (error) {
     return {
       error: error.message,
@@ -426,6 +546,68 @@ function generateRecommendations(performance, errors) {
   return recommendations;
 }
 
+/**
+ * Get multi-shard overview - consolidated stats across all shards
+ */
+async function getMultiShardOverview() {
+  const shards = ['shard0', 'shard1', 'shard2', 'shard3'];
+  const userInfo = await getUserInfo();
+  const overview = {
+    user: {
+      username: userInfo.username,
+      gcl: userInfo.gclLevel,
+      cpu: userInfo.cpu,
+      cpuShard: userInfo.cpuShard
+    },
+    shards: {},
+    totals: {
+      rooms: 0,
+      creeps: 0,
+      errors: 0
+    },
+    connectedShards: getConnectedShards(),
+    timestamp: new Date().toISOString()
+  };
+  
+  for (const shard of shards) {
+    try {
+      const command = `JSON.stringify({
+        rooms: Object.keys(Game.rooms).length,
+        creeps: Object.keys(Game.creeps).length,
+        cpu: Game.cpu.bucket,
+        gcl: { level: Game.gcl.level, progress: Game.gcl.progress },
+        time: Game.time
+      })`;
+      
+      const result = await executeConsoleCommand(command, shard);
+      
+      // Try to get parsed result (will be available after next tick)
+      overview.shards[shard] = {
+        commandSent: true,
+        note: 'Results will be available in console logs after next game tick'
+      };
+    } catch (error) {
+      overview.shards[shard] = {
+        error: error.message,
+        available: false
+      };
+    }
+  }
+  
+  return overview;
+}
+
+/**
+ * Get WebSocket connection status for all shards
+ */
+function getShardConnectionStatus() {
+  return {
+    status: getConnectionStatus(),
+    connectedShards: getConnectedShards(),
+    note: 'Real-time console monitoring available for connected shards'
+  };
+}
+
 // ============================================================================
 // MCP Server Setup
 // ============================================================================
@@ -448,13 +630,13 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
     tools: [
       {
         name: "upload_code",
-        description: "Upload code to Screeps server. Uploads main.js to the specified branch.",
+        description: "Upload code to Screeps server. Can upload a single main.js file or an entire directory of modules.",
         inputSchema: {
           type: "object",
           properties: {
             mainJsPath: {
               type: "string",
-              description: "Path to main.js file to upload",
+              description: "Path to main.js file OR directory containing .js modules. If directory, all .js files will be uploaded as modules.",
             },
             branch: {
               type: "string",
@@ -471,6 +653,10 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
         inputSchema: {
           type: "object",
           properties: {
+            shard: {
+              type: "string",
+              description: "Shard name (e.g., 'shard0', 'shard1', 'shard2', 'shard3'). If not provided, returns logs from all connected shards.",
+            },
             clearBuffer: {
               type: "boolean",
               description: "Clear the console buffer before returning (gets only new logs)",
@@ -488,6 +674,11 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
             command: {
               type: "string",
               description: "JavaScript command to execute (e.g., 'Game.time' or 'Object.keys(Game.creeps)')",
+            },
+            shard: {
+              type: "string",
+              description: "Shard name to target (defaults to server configuration)",
+              default: SCREEPS_SHARD
             }
           },
           required: ["command"],
@@ -503,6 +694,11 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
               type: "string",
               description: "Memory path (e.g., 'rooms.W1N1' or leave empty for full memory)",
               default: ""
+            },
+            shard: {
+              type: "string",
+              description: "Shard name to read from (defaults to server configuration)",
+              default: SCREEPS_SHARD
             }
           },
         },
@@ -520,6 +716,11 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
             value: {
               type: "string",
               description: "JSON value to set (will be parsed)",
+            },
+            shard: {
+              type: "string",
+              description: "Shard name to write to (defaults to server configuration)",
+              default: SCREEPS_SHARD
             }
           },
           required: ["path", "value"],
@@ -543,7 +744,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
             shard: {
               type: "string",
               description: "Shard name (e.g., 'shard0', 'shard1', 'shard2')",
-              default: "shard0"
+              default: SCREEPS_SHARD
             }
           },
           required: ["roomName"],
@@ -562,7 +763,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
             shard: {
               type: "string",
               description: "Shard name (e.g., 'shard0', 'shard1', 'shard2')",
-              default: "shard0"
+              default: SCREEPS_SHARD
             }
           },
           required: ["roomName"],
@@ -585,7 +786,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
             shard: {
               type: "string",
               description: "Shard name (default: 'shard0')",
-              default: "shard0"
+              default: SCREEPS_SHARD
             }
           },
         },
@@ -595,7 +796,13 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
         description: "Analyze bot performance including CPU usage, bucket level, GCL, room count, and creep count.",
         inputSchema: {
           type: "object",
-          properties: {},
+          properties: {
+            shard: {
+              type: "string",
+              description: "Shard name to analyze (e.g., 'shard0', 'shard1', 'shard2', 'shard3'). Defaults to server configuration.",
+              default: SCREEPS_SHARD
+            }
+          },
         },
       },
       {
@@ -603,7 +810,12 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
         description: "Check console logs for errors, exceptions, or undefined references. Returns error details if found.",
         inputSchema: {
           type: "object",
-          properties: {},
+          properties: {
+            shard: {
+              type: "string",
+              description: "Shard name to check (e.g., 'shard0', 'shard1', 'shard2', 'shard3'). If not provided, checks all connected shards.",
+            }
+          },
         },
       },
       {
@@ -611,7 +823,12 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
         description: "Comprehensive bot health check. Analyzes performance, checks for errors, examines memory, and provides recommendations.",
         inputSchema: {
           type: "object",
-          properties: {},
+          properties: {
+            shard: {
+              type: "string",
+              description: "Shard name to troubleshoot (e.g., 'shard0', 'shard1', 'shard2', 'shard3'). If not provided, checks all shards.",
+            }
+          },
         },
       },
       {
@@ -623,9 +840,30 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
             roomName: {
               type: "string",
               description: "Room name (e.g., 'W1N1')",
+            },
+            shard: {
+              type: "string",
+              description: "Shard name for the target room (defaults to server configuration)",
+              default: SCREEPS_SHARD
             }
           },
           required: ["roomName"],
+        },
+      },
+      {
+        name: "get_multishard_overview",
+        description: "Get a consolidated overview of your bot's status across all shards. Shows rooms, creeps, CPU, and other key metrics for each shard.",
+        inputSchema: {
+          type: "object",
+          properties: {},
+        },
+      },
+      {
+        name: "get_shard_connections",
+        description: "Get WebSocket connection status for all shards. Shows which shards are connected for real-time console monitoring.",
+        inputSchema: {
+          type: "object",
+          properties: {},
         },
       }
     ],
@@ -634,7 +872,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
 
 // Handle tool calls
 server.setRequestHandler(CallToolRequestSchema, async (request) => {
-  const { name, arguments: args } = request.params;
+  const { name, arguments: args = {} } = request.params;
 
   try {
     switch (name) {
@@ -653,9 +891,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case "get_console": {
         // Clear buffer if requested (gets only new logs)
         if (args.clearBuffer && wsInitialized) {
-          clearConsoleBuffer();
+          clearConsoleBuffer(args.shard);
         }
-        const result = await getConsole();
+        const result = await getConsole(args.shard);
         return {
           content: [
             {
@@ -667,7 +905,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
 
       case "execute_command": {
-        const result = await executeConsoleCommand(args.command);
+        const result = await executeConsoleCommand(args.command, args.shard || SCREEPS_SHARD);
         return {
           content: [
             {
@@ -679,7 +917,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
 
       case "get_memory": {
-        const result = await getMemory(args.path || "");
+        const result = await getMemory(args.path || "", args.shard || SCREEPS_SHARD);
         return {
           content: [
             {
@@ -692,7 +930,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
       case "set_memory": {
         const value = JSON.parse(args.value);
-        const result = await setMemory(args.path, value);
+        const result = await setMemory(args.path, value, args.shard || SCREEPS_SHARD);
         return {
           content: [
             {
@@ -704,7 +942,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
 
       case "get_room_terrain": {
-        const result = await getRoomTerrain(args.roomName, args.encoded, args.shard || "shard0");
+        const result = await getRoomTerrain(args.roomName, args.encoded, args.shard || SCREEPS_SHARD);
         return {
           content: [
             {
@@ -716,7 +954,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
 
       case "get_room_status": {
-        const result = await getRoomStatus(args.roomName, args.shard || "shard0");
+        const result = await getRoomStatus(args.roomName, args.shard || SCREEPS_SHARD);
         return {
           content: [
             {
@@ -740,7 +978,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
 
       case "get_game_time": {
-        const result = await getGameTime(args.shard || "shard0");
+        const result = await getGameTime(args.shard || SCREEPS_SHARD);
         return {
           content: [
             {
@@ -752,7 +990,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
 
       case "analyze_performance": {
-        const result = await analyzePerformance();
+        const result = await analyzePerformance(args.shard || SCREEPS_SHARD);
         return {
           content: [
             {
@@ -764,7 +1002,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
 
       case "check_for_errors": {
-        const result = await checkForErrors();
+        const result = await checkForErrors(args.shard);
         return {
           content: [
             {
@@ -776,7 +1014,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
 
       case "troubleshoot_bot": {
-        const result = await troubleshootBot();
+        const result = await troubleshootBot(args.shard);
         return {
           content: [
             {
@@ -788,7 +1026,31 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
 
       case "get_room_objects": {
-        const result = await getRoomObjects(args.roomName);
+        const result = await getRoomObjects(args.roomName, args.shard || SCREEPS_SHARD);
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(result, null, 2),
+            },
+          ],
+        };
+      }
+
+      case "get_multishard_overview": {
+        const result = await getMultiShardOverview();
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(result, null, 2),
+            },
+          ],
+        };
+      }
+
+      case "get_shard_connections": {
+        const result = getShardConnectionStatus();
         return {
           content: [
             {
@@ -823,10 +1085,28 @@ async function main() {
   // Initialize WebSocket connection for real-time console logs
   if (SCREEPS_TOKEN) {
     try {
-      console.error('Initializing WebSocket connection...');
-      await initWebSocket(SCREEPS_TOKEN, SCREEPS_SERVER);
-      wsInitialized = true;
-      console.error('✅ WebSocket ready for real-time console monitoring');
+      console.error('Initializing WebSocket connections...');
+      const shards = SCREEPS_SHARDS.split(',').map(s => s.trim());
+      const results = await initWebSocket(SCREEPS_TOKEN, SCREEPS_SERVER, shards);
+      
+      const successful = results.filter(r => r.success);
+      const failed = results.filter(r => !r.success);
+      
+      if (successful.length > 0) {
+        wsInitialized = true;
+        console.error(`✅ WebSocket ready for real-time console monitoring on ${successful.length} shard(s):`);
+        successful.forEach(r => console.error(`   - ${r.shard}`));
+      }
+      
+      if (failed.length > 0) {
+        console.error(`⚠️  WebSocket failed for ${failed.length} shard(s):`);
+        failed.forEach(r => console.error(`   - ${r.shard}: ${r.error}`));
+      }
+      
+      if (successful.length === 0) {
+        console.error('   HTTP-only mode: code upload and other features will still work');
+        wsInitialized = false;
+      }
     } catch (error) {
       console.error('⚠️  WebSocket initialization failed:', error.message);
       console.error('   HTTP-only mode: code upload and other features will still work');

@@ -5,6 +5,22 @@ All notable changes to the Screeps MCP Server will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-01-08
+
+### Added
+- **Multi-Shard WebSocket Support**: Simultaneous connections to shard0–shard3 with per-shard log and result buffers
+- **New Tools**: `get_multishard_overview` (consolidated empire stats) and `get_shard_connections` (connection health)
+- **Shard-Aware Operations**: `get_console`, `check_for_errors`, and `troubleshoot_bot` now accept optional shard parameters and can aggregate across all shards
+- **Configuration**: `SCREEPS_SHARDS` env var controls which shards connect at startup (defaults to all four); `SCREEPS_SHARD` remains the default target
+- **Documentation**: Updated README plus dedicated multi-shard guide
+
+### Changed
+- Startup connects WebSockets to all configured shards and reports per-shard success/failure
+- Connection status reporting now includes per-shard buffer details and global status
+
+### Fixed
+- Improved shard-specific reconnection handling so a failing shard no longer blocks others
+
 ## [1.0.0] - 2025-10-10
 
 ### Added
@@ -100,21 +116,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Known Limitations
 - Single module upload (main.js only)
-- No WebSocket support for real-time updates
 - Console commands execute on next tick (async)
 - No market API integration
 - No memory segment support
+- WebSocket required for real-time console streaming (HTTP fallback is limited)
 
 ### Future Enhancements
 Consider for future versions:
 - Multi-module upload support
-- WebSocket console streaming
 - Market API integration
 - Memory segment access
 - Battle replay analysis
 - Room visualization tools
 - Automated performance profiling
-- Multi-shard support
 - Room history and statistics
 - Power creep management
 

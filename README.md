@@ -2,17 +2,27 @@
 
 A Model Context Protocol (MCP) server for interfacing with Screeps. This MCP provides AI assistants with tools to upload code, monitor console output, troubleshoot bots, and interact with the Screeps game state.
 
+## ✨ NEW: Multi-Shard Support!
+
+**The MCP now supports simultaneous connections to all four shards!** Monitor your entire Screeps empire from a single interface with real-time console logs from all shards. See [MULTISHARD_GUIDE.md](MULTISHARD_GUIDE.md) for details.
+
 ## Features
+
+### 🌐 Multi-Shard Operations (NEW!)
+- **Simultaneous Shard Connections**: Connect to all 4 shards (shard0-shard3) at once
+- **Cross-Shard Monitoring**: View console logs and errors across all shards
+- **Unified Analytics**: Get comprehensive stats for your entire empire
+- **Flexible Queries**: Target specific shards or query all at once
 
 ### 🚀 Code Management
 - **Upload Code**: Deploy your bot code to Screeps servers
 - **Branch Support**: Upload to different branches for testing
 
 ### 🔍 Monitoring & Debugging
-- **Console Logs**: Retrieve and monitor console output
+- **Console Logs**: Retrieve and monitor console output (all shards or specific)
 - **Execute Commands**: Run JavaScript commands in the Screeps console
-- **Error Detection**: Automatically scan for errors and exceptions
-- **Performance Analysis**: Monitor CPU, bucket, GCL, and resource usage
+- **Error Detection**: Automatically scan for errors and exceptions across all shards
+- **Performance Analysis**: Monitor CPU, bucket, GCL, and resource usage per shard
 - **Comprehensive Troubleshooting**: Health checks with actionable recommendations
 
 ### 💾 Memory Management
@@ -46,9 +56,13 @@ A Model Context Protocol (MCP) server for interfacing with Screeps. This MCP pro
    SCREEPS_EMAIL=your@email.com
    SCREEPS_PASSWORD=your_password
    
-   # Optional: Custom Server
+   # Server Configuration
    SCREEPS_SERVER=https://screeps.com
    SCREEPS_BRANCH=default
+   
+   # Multi-Shard Configuration (NEW!)
+   SCREEPS_SHARD=shard0  # Default shard
+   SCREEPS_SHARDS=shard0,shard1,shard2,shard3  # All shards to monitor
    ```
 
 3. **Get Your Auth Token**:
@@ -97,11 +111,17 @@ Upload my bot code at /home/user/screeps/main.js to the experimental branch
 ```
 
 ### 2. `get_console`
-Retrieve recent console logs.
+Retrieve recent console logs from one shard or all shards.
 
-**Example**:
+**Parameters**:
+- `shard` (optional): Specific shard (e.g., "shard0"). Omit to get logs from all shards.
+- `clearBuffer` (optional): Clear buffer before returning
+
+**Examples**:
 ```
 Show me the console logs from my Screeps bot
+Show me console logs from shard1
+Show me console logs from all shards
 ```
 
 ### 3. `execute_command`
@@ -109,11 +129,12 @@ Execute JavaScript commands in the Screeps console.
 
 **Parameters**:
 - `command` (required): JavaScript expression to execute
+- `shard` (optional): Target shard (default: SCREEPS_SHARD)
 
 **Examples**:
 ```
 Execute the command: Game.time
-Execute the command: Object.keys(Game.creeps).length
+Execute the command on shard2: Object.keys(Game.creeps).length
 Execute the command: Memory.rooms['W1N1'].energyAvailable
 ```
 
@@ -182,6 +203,8 @@ What's the current game time?
 
 ### 10. `analyze_performance`
 Comprehensive performance analysis.
+Parameters**:
+- `shard` (optional): Target shard (default: SCREEPS_SHARD)
 
 **Returns**:
 - CPU usage and bucket level
@@ -192,23 +215,32 @@ Comprehensive performance analysis.
 **Example**:
 ```
 Analyze my bot's performance
+Analyze performance on shard1
 ```
 
 ### 11. `check_for_errors`
 Scan console logs for errors.
 
+**Parameters**:
+- `shard` (optional): Target shard. Omit to check all shards.
+
 **Returns**:
-- Error count
+- Error count (per shard or total)
 - List of errors
 - All recent logs
 
-**Example**:
+**Examples**:
 ```
 Check if my bot has any errors
+Check for errors on shard2
+Check for errors across all shards
 ```
 
 ### 12. `troubleshoot_bot`
 Comprehensive health check with recommendations.
+
+**Parameters**:
+- `shard` (optional): Target shard. Omit to check all shards.
 
 **Returns**:
 - Performance metrics
@@ -216,9 +248,11 @@ Comprehensive health check with recommendations.
 - Memory usage
 - Actionable recommendations
 
-**Example**:
+**Examples**:
 ```
 Troubleshoot my Screeps bot
+Troubleshoot my bot on shard0
+Troubleshoot across all shards
 ```
 
 ### 13. `get_room_objects`
@@ -226,15 +260,51 @@ Get detailed room information.
 
 **Parameters**:
 - `roomName` (required): Room name
+- `sharMulti-Shard Empire Management (NEW!)
+```
+Show me my empire status across all shards
+Check for errors across all shards
+Troubleshoot all shards
+```
+
+### 2. Deploy and Monitor
+```
+Upload my code at /home/user/screeps/main.js
+Wait a few seconds
+Show me the console logs from all shards
+Check for errors
+```
+
+### 3. Troubleshoot Specific Shard
+```
+Troubleshoot my bot on shard1
+Show me console logs from shard1
+Analyze performance on shard1
+
+### 14. `get_multishard_overview` (NEW!)
+Get consolidated stats across all shards.
 
 **Returns**:
-- Structure count
-- Creep counts (friendly and hostile)
-- Energy available
-- Controller status
+- User info (GCL, CPU allocation)
+- Per-shard statistics (rooms, creeps, CPU bucket)
+- Connected shards list
 
 **Example**:
 ```
+Show me my empire status across all shards
+```
+
+### 15. `get_shard_connections` (NEW!)
+Check WebSocket connection status for all shards.
+
+**Returns**:
+- Connection status per shard
+- Buffer sizes
+- List of connected shards
+
+**Example**:
+```
+Check which shards are connected
 Get information about room W1N1
 ```
 
@@ -248,7 +318,20 @@ Show me the console logs
 Check for errors
 ```
 
-### 2. Troubleshoot Issues
+### 7. Monitor Performance Across Shards
+```
+Get multishard overview
+Analyze performance on shard0
+Analyze performance on shard2
+Compare my shards
+```
+```
+Get information about room W1N1
+Get terrain for room W1N1
+Get status for room W1N1
+```
+
+### 7. Monitor Performance Across Shardses
 ```
 Troubleshoot my bot
 Show me the console logs
@@ -349,7 +432,14 @@ Contributions welcome! Areas for improvement:
 - Battle replay analysis
 - Performance profiling tools
 
-## License
+## L2.0.0 (2026-01-08) - Multi-Shard Release
+- ✨ **Multi-Shard Support**: Simultaneous connections to all 4 shards
+- 🔄 **Enhanced Commands**: All commands now support shard parameters
+- 📊 **New Tools**: `get_multishard_overview` and `get_shard_connections`
+- 🌐 **WebSocket Multi-Shard**: Real-time console logs from all shards
+- 📝 **Updated Documentation**: New multi-shard guide and examples
+
+### icense
 
 MIT
 
